@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build & Release Liveplay
 
 on:
   workflow_dispatch:
@@ -6,16 +6,15 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "android/**"
-      - ".github/workflows/build-apk.yml"
+    tags:
+      - "v*"
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build debug APK
+  build-android:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -40,6 +39,99 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: liveplay-debug-apk
+          name: liveplay-android-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  build-windows:
+    name: Build Windows server GUI package
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+
+      - name: Build LiveplayServer.exe
+        shell: pwsh
+        working-directory: server
+        run: |
+          python -m PyInstaller --onefile --noconsole --name LiveplayServer gui.py
+
+      - name: Package Windows distribution
+        shell: pwsh
+        working-directory: server
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-package/LiveplayServer | Out-Null
+          Copy-Item dist/LiveplayServer.exe dist-package/LiveplayServer/LiveplayServer.exe
+          Copy-Item server.py dist-package/LiveplayServer/server.py
+          Copy-Item config.json dist-package/LiveplayServer/config.json
+          Copy-Item start-server.bat dist-package/LiveplayServer/start-server.bat
+          @'
+          Liveplay Server (Windows)
+          =========================
+
+          1. Run LiveplayServer.exe to open the GUI control panel.
+             - The GUI saves config.json and starts server.py for you.
+             - Keep server.py and config.json in the same folder as LiveplayServer.exe.
+             - Python 3 must be installed and `python` must be available on PATH (the GUI launches `python`).
+
+          2. Alternative (no GUI): run start-server.bat or `python server.py`.
+
+          3. Edit config.json (or use the GUI) to set shared folders and port.
+
+          Notes:
+          - The server has no authentication. Use only on trusted LAN/hotspot.
+          - Windows Firewall may need to allow inbound TCP port 8765 on your private/hotspot network.
+          '@ | Set-Content -Path dist-package/LiveplayServer/RUN-LiveplayServer.txt -Encoding UTF8
+          Compress-Archive -Path dist-package/LiveplayServer -DestinationPath dist-package/Liveplay-Windows.zip -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liveplay-windows
+          path: server/dist-package/Liveplay-Windows.zip
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs:
+      - build-android
+      - build-windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: liveplay-android-apk
+          path: release-artifacts/android
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: liveplay-windows
+          path: release-artifacts/windows
+
+      - name: List release artifacts
+        run: ls -R release-artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/android/*.apk
+            release-artifacts/windows/*.zip
